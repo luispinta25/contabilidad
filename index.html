@@ -67,6 +67,10 @@
                     <i class="fas fa-file-alt"></i>
                     <span>Reportes</span>
                 </button>
+                <button class="nav-item" data-module="contabilidad" style="display:none" title="Contabilidad">
+                    <i class="fas fa-calculator"></i>
+                    <span>Contabilidad</span>
+                </button>
                 <button class="nav-item" data-module="balances" title="Balances">
                     <i class="fas fa-balance-scale"></i>
                     <span>Balances</span>
@@ -107,11 +111,13 @@
     <script>
         // Sobrescribir funciones de auth.js para este módulo
         function showLogin() {
+            document.querySelector('#moduleContainer iframe[title="Contabilidad"]')?.remove();
             document.getElementById('loginContainer').style.display = 'flex';
             document.getElementById('appContainer').style.display = 'none';
         }
 
         function showApp() {
+            document.querySelector('[data-module="contabilidad"]').style.display = window.contabilidadAuth?.hasAnyRole(['admin','contador']) ? 'flex' : 'none';
             document.getElementById('loginContainer').style.display = 'none';
             document.getElementById('appContainer').style.display = 'flex';
             const info = window.contabilidadAuth && typeof window.contabilidadAuth.getUserInfo === 'function'
@@ -301,7 +307,9 @@
             currentModule = moduleName;
             const container = document.getElementById('moduleContainer');
 
-            if (moduleName === 'dashboard') {
+            if (moduleName === 'contabilidad' && window.contabilidadAuth?.hasAnyRole(['admin','contador'])) {
+                container.innerHTML = '<iframe src="modules/contabilidad.html?v=1" title="Contabilidad" style="width:100%;height:100%;border:none;display:block"></iframe>';
+            } else if (moduleName === 'dashboard') {
                 // Cargar dashboard como iframe para mantener independencia
                 container.innerHTML = `
                         <iframe src="modules/dashboard.html?v=4.0.3"

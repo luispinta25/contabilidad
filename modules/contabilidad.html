@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Contabilidad · Ferrisoluciones</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#172b40;font:14px/1.5 system-ui;font-variant-numeric:tabular-nums}
+main{max-width:1480px;margin:auto;padding:clamp(12px,2vw,32px)}header,form,nav,.flex{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.flex{justify-content:space-between}h1,h2,p{margin:0}h1{font-size:27px;letter-spacing:-1px}h2{font-size:17px;margin-bottom:10px}
+small,label,summary,.note{font-size:12px;color:#506378}strong{display:block;font-size:clamp(19px,2.2vw,29px);letter-spacing:-.6px}
+button,input,select{font:inherit;border:1px solid #cbd5df;color:inherit;background:white;padding:9px 12px;border-radius:8px}
+button,summary,select{cursor:pointer}button{font-weight:600}button:hover,button.active{background:#18324b;color:white}button:disabled{opacity:.5;cursor:wait}
+form,nav{margin:16px 0}form{align-items:end}label input{display:block;font-size:14px}form button{background:#ffca36;border-color:#ffca36}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr))}
+section,article,details{border:1px solid #dce3eb;background:white;padding:17px;border-radius:13px;min-width:0;margin-bottom:12px}
+article{margin:0}article:first-child{border-top:4px solid #ffc128}.good{color:#087558}.bad{color:#ab352c}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:13px}
+td,th{text-align:right;padding:10px;border-bottom:1px solid #e6ebf0}th{background:#f2f5f9;color:#476077}td:first-child,th:first-child{text-align:left}
+tr:hover td{background:#fff9e7}.bar{height:8px;border-radius:3px;display:inline-block;background:#168369}.bar.loss{background:#c54e40}
+#msg{margin:9px 0}nav button{font-size:13px}summary{font-weight:bold}details p{margin-top:10px}#panel p{margin:8px 0}
+@media(max-width:600px){.grid{grid-template-columns:1fr 1fr}article{padding:10px}nav{gap:5px}nav button{padding:8px}input{max-width:100%}strong{font-size:18px}}
+</style>
+<main>
+<header><div><small>FERRISOLUCIONES / GESTIÓN</small><h1>Contabilidad</h1></div>
+<div><button id="pdf" disabled>↓ PDF</button> <button id="xls" disabled>↓ XLS</button></div></header>
+<form id="filter">
+<select id="period" aria-label="Período"><option>Este mes</option><option>Mes anterior</option><option>Últimos 30 días</option><option>Este año</option><option>Personalizado</option></select>
+<label>Desde<input id="from" required type="date"></label><label>Hasta<input id="to" required type="date"></label>
+<button>Actualizar</button></form>
+<p id="msg" class="note" role="status"></p>
+<div id="content" hidden><div class="grid" id="cards"></div>
+<nav id="tabs"></nav><div id="panel"></div>
+<details><summary>Cómo se calcula y qué falta conciliar</summary>
+<p id="method">Resultado estimado = ventas − costo de lo vendido + otros ingresos registrados − gastos registrados. El costo se infiere del subtotal menos la ganancia guardada por el POS. Se usan los totales de recibos completados y facturas autorizadas. Los cambios y devoluciones se reflejan en la fecha de venta según las cantidades restantes. No se vuelven a sumar comprobantes consolidados.</p>
+<p>Los pagos, cobros y compras de inventario se muestran separados del resultado. Verifica que los gastos no incluyan compras, retiros o pagos de capital y que estén registrados todos los gastos, impuestos, mermas y depreciaciones. No se desglosa IVA. Esta estimación de gestión no equivale al saldo de caja ni a un cierre fiscal.</p>
+<p>El histórico recalculado puede cambiar por correcciones posteriores. Los cortes diarios guardan los totales del día anterior y saldos al momento de captura (00:05 de Ecuador). El inventario actual se valora con stock positivo y precio de proveedor vigente. Los datos anteriores al primer corte no reconstruyen existencias pasadas.</p></details></div>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const esc=x=>String(x??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const usd=x=>x==null?'—':Number(x).toLocaleString('en-US',{style:'currency',currency:'USD'});
+const pct=(a,b)=>b>0?(100*a/b).toFixed(1)+'%':'—';
+const day=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Guayaquil'}).format(new Date());
+const iso=d=>d.toISOString().slice(0,10);
+const result=m=>Math.round((m.ventas-m.costo+m.otros-m.gastos)*100)/100;
+const sum=(rows,k)=>rows.reduce((n,r)=>n+r[k],0);
+const table=(heads,rows)=>'<div class="scroll"><table><thead><tr>'+heads.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+(rows.length?'':'<p>Sin registros en este período.</p>');
+const card=(title,value,note,cl='')=>'<article><small>'+title+'</small><strong class="'+cl+'">'+esc(value)+'</strong><small>'+esc(note)+'</small></article>';
+const section=(t,b)=>'<section><h2>'+t+'</h2>'+b+'</section>';
+const tabs=['Resultados','Diario','Stock y publicidad','Cortes históricos'];
+let data,tot,items,range,stamp,tab=0,page=0,seq=0,busy=false,search='',kind='Todas';
+function presets(){
+ const now=new Date(day()+'T00:00Z'),a=new Date(now),b=new Date(now),i=$('period').selectedIndex;
+ if(i===4)return;
+ a.setUTCDate(1);
+ if(i===1){a.setUTCMonth(a.getUTCMonth()-1);b.setUTCDate(0)}
+ if(i===2)a.setTime(now.getTime()-29*86400000);
+ if(i===3)a.setUTCMonth(0);
+ $('from').value=iso(a);$('to').value=iso(b);refresh()
+}
+function classify(p,days){
+ if(p.stock==null||!p.nombre||p.stock<0||!(p.coste>0)||p.alerta)return 'Verificar';
+ if(p.uds>0&&(p.stock<=Number(p.minimo||0)||p.stock<7*p.uds/days))return 'Reponer';
+ if(p.stock<=0)return 'Sin stock';
+ if(!p.uds)return 'Sin ventas';
+ if(p.precio>p.coste&&p.venta>0&&p.ganancia/p.venta>=.3&&p.stock>=14*p.uds/days)return 'Promocionar';
+ return 'Seguimiento'
+}
+const heads=['Período','Ventas','Costo','Margen bruto','Otros','Gastos','Resultado'];
+const row=m=>[m.mes||m.dia,m.ventas,m.costo,m.ventas-m.costo,m.otros,m.gastos,result(m)];
+const moneyRow=r=>r.map((x,i)=>i?usd(x):x);
+const cutRows=()=>data.cortes.map(c=>[c.dia,result(c.cifras.meses[0]),c.cifras.inventario,c.cifras.cobrar,c.cifras.pagar,new Date(c.capturado).toLocaleString('es-EC',{timeZone:'America/Guayaquil'})]);
+const cutHead=['Día','Resultado guardado','Stock USD','Por cobrar','Por pagar','Captura EC'];
+const prodHead=['Producto','Código','Acción','Stock actual','Mín.','Unidades','Venta líneas','Margen POS','Margen %','Costo actual','Precio actual'];
+const prodRow=p=>[p.nombre||'Sin vínculo',p.codigo,p.action,p.stock,p.minimo,p.uds,p.venta,p.ganancia,pct(p.ganancia,p.venta),p.coste,p.precio];
+function report(){
+ const r=result(tot),gross=tot.ventas-tot.costo;
+ $('cards').innerHTML=card(r<0?'Pérdida estimada':r>0?'Ganancia estimada':'Resultado estimado',usd(r),pct(r,tot.ventas)+' sobre ventas',r<0?'bad':'good')+
+ card('Ventas',usd(tot.ventas),data.tickets+' comprobantes con venta')+card('Margen bruto',usd(gross),pct(gross,tot.ventas)+' sobre ventas')+
+ card('Gastos',usd(tot.gastos),'Otros ingresos '+usd(tot.otros))+card('Costo de lo vendido',usd(tot.costo),'Según el POS');
+ $('tabs').innerHTML=tabs.map((t,i)=>'<button data-tab="'+i+'" class="'+(tab===i?'active':'')+'">'+t+'</button>').join('');
+ const panel=$('panel');
+ if(tab===0){
+ const max=Math.max(1,...data.meses.map(m=>Math.abs(result(m))));
+ const chart=data.meses.map(m=>'<div class="flex"><span>'+m.mes+'</span><div style="flex:1"><i class="bar '+(result(m)<0?'loss':'')+'" style="width:'+Math.abs(result(m))*100/max+'%"></i></div><b>'+usd(result(m))+'</b></div>').join('');
+ panel.innerHTML=section('Resultado mensual · USD',chart+table(heads,data.meses.map(m=>moneyRow(row(m)))))+
+ section('Gastos por categoría',table(['Categoría','Importe','Peso'],data.categorias.map(c=>[c.categoria,usd(c.importe),pct(c.importe,tot.gastos)])))+
+ section('Compras y saldos','<div class="grid">'+card('Compras del período',usd(data.compras),'Por fecha de emisión')+card('Inventario actual',usd(data.inventario),'Al costo de proveedor')+card('Por cobrar hoy',usd(data.cobrar),'Clientes')+card('Por pagar hoy',usd(data.pagar),'Proveedores')+'</div>')+
+ section('Conciliación',esc(checks()));
+ }else if(tab===1)panel.innerHTML=section('Movimientos diarios · USD',table(heads,data.diario.map(m=>moneyRow(row(m)))));
+ else if(tab===3)panel.innerHTML=section('Cortes diarios · USD','<p>Se guardan desde la primera ejecución automática. Los saldos corresponden a la hora de captura.</p>'+table(cutHead,cutRows().map(r=>r.map((x,i)=>i>0&&i<5?usd(x):x))));
+ else stockView();
+}
+function checks(){return 'Ventas disponibles desde '+(data.inicio||'fecha desconocida')+'. '+data.diferencias+' comprobantes con diferencia entre total y detalle (ajuste incluido '+usd(data.ajuste)+'). '+data.excluidas+' ventas excluidas por estado y '+data.sin_detalle+' sin detalle computable. '+items.filter(p=>p.action==='Verificar').length+' productos para revisar por costo, margen o vínculo. '+(!data.categorias.length?'Sin gastos registrados. ':'')+'Confirma costos y gastos antes de interpretar el resultado.'}
+function stockView(){
+ const groups=['Todas','Promocionar','Reponer','Verificar','Sin ventas','Sin stock','Seguimiento'];
+ $('panel').innerHTML=section('Plan de publicidad y reposición','<p>Promociona productos con margen histórico de al menos 30%, precio superior al costo, stock sobre el mínimo y cobertura de 14 días. Ordenados por margen bruto generado. Confirma precios y existencias antes de publicar.</p><p>Repón antes de anunciar si quedan menos de 7 días o se alcanza el mínimo. Revisa los artículos sin ventas para armar combos. Los cálculos usan el ritmo del período seleccionado y el stock actual.</p><div class="flex"><input id="search" placeholder="Producto o código" aria-label="Buscar"><select id="group" aria-label="Acción">'+groups.map(g=>'<option value="'+g+'">'+g+' ('+(g==='Todas'?items:items.filter(p=>p.action===g)).length+')</option>').join('')+'</select></div><div id="list"></div>');
+ $('search').value=search;$('group').value=kind;
+ $('search').oninput=$('group').onchange=()=>{page=0;search=$('search').value;kind=$('group').value;list()};
+ list()
+}
+function list(){
+ const a=items.filter(p=>(kind==='Todas'||kind===p.action)&&String(p.nombre+' '+p.codigo).toLowerCase().includes(search.toLowerCase()));
+ page=Math.min(page,Math.max(0,Math.ceil(a.length/30)-1));
+ $('list').innerHTML=table(prodHead,a.slice(page*30,page*30+30).map(p=>prodRow(p).map((v,i)=>[6,7,9,10].includes(i)?usd(v):v)))+'<div class="flex"><button id="prev">Anterior</button><span>Página '+(page+1)+' · '+a.length+' productos</span><button id="next">Siguiente</button></div>';
+ $('prev').disabled=!page;$('next').disabled=(page+1)*30>=a.length;
+ $('prev').onclick=()=>{page--;list()};$('next').onclick=()=>{page++;list()}
+}
+function exportsReady(enabled){$('pdf').disabled=$('xls').disabled=!enabled}
+async function refresh(){
+ const desde=$('from').value,hasta=$('to').value,id=++seq;
+ busy=true;exportsReady(false);$('msg').textContent='Actualizando…';
+ try{
+ if(!desde||!hasta||hasta<desde||hasta>day()||(Date.parse(hasta)-Date.parse(desde))/86400000>731)throw Error('Selecciona un rango válido de hasta 732 días, sin fechas futuras.');
+ const res=await parent.getSupabaseClient().rpc('ferre_conta_reporte',{desde,hasta});
+ if(id!==seq)return;
+ if(res.error)throw Error(res.error.code==='42501'?'Acceso restringido a administración y contabilidad.':'No se pudo consultar el informe. Comprueba tu sesión y vuelve a intentar.');
+ data=res.data;range=desde+' al '+hasta;stamp=new Date(data.actualizado).toLocaleString('es-EC',{timeZone:'America/Guayaquil'});
+ tot={mes:'Total'};for(const k of ['ventas','costo','otros','gastos'])tot[k]=sum(data.meses,k);
+ items=data.articulos.map(p=>({...p,action:classify(p,1+(Date.parse(hasta)-Date.parse(desde))/86400000)}));
+ report();$('content').hidden=false;exportsReady(true);
+ $('msg').textContent=range+' · Actualizado '+stamp+' EC · Cada 5 min · USD · Estimación antes de ajustes fiscales';
+ }catch(e){if(id===seq){$('content').hidden=true;$('msg').textContent=e.message}}
+ finally{if(id===seq)busy=false}
+}
+function lib(name,url,hash){
+ if(window[name])return Promise.resolve();
+ return new Promise((ok,fail)=>{const s=document.createElement('script');s.src=url;s.integrity='sha384-'+hash;s.crossOrigin='anonymous';s.onload=ok;s.onerror=fail;document.head.append(s)})
+}
+const categories=()=>data.categorias.map(c=>[c.categoria,c.importe]);
+const balances=()=>[['Compras del período',data.compras],['Inventario actual',data.inventario],['Por cobrar hoy',data.cobrar],['Por pagar hoy',data.pagar]];
+async function download(type){
+ exportsReady(false);const id=seq;
+ try{
+ const file='Ferrisoluciones '+range;
+ if(type==='xls'){
+ await lib('XLSX','https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js','vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw');
+ if(id!==seq)return;
+ const book=XLSX.utils.book_new();
+ function sheet(n,rows){
+ const ws=XLSX.utils.aoa_to_sheet(rows);
+ ws['!cols']=Array.from({length:Math.max(...rows.map(r=>r.length))},(_,i)=>({wch:i?22:44}));
+ XLSX.utils.book_append_sheet(book,ws,n)}
+ sheet('Resultado',[[file],['Estimación USD',stamp],heads,...data.meses.map(row),row(tot),[],...balances(),[],[checks()],[$('method').textContent]]);
+ sheet('Gastos',[['Categoría','USD'],...categories()]);sheet('Diario',[heads,...data.diario.map(row)]);
+ sheet('Productos',[prodHead,...items.map(prodRow)]);sheet('Cortes',[cutHead,...cutRows()]);
+ XLSX.writeFile(book,file+'.xls',{bookType:'biff8'});
+ }else{
+ await lib('jspdf','https://cdnjs.cloudflare.com/ajax/libs/jspdf/3.0.3/jspdf.umd.min.js','GwHhSt8QjC7J+v0zZ0Flfho/T76YHEcCL9w4rvjTIUHauh6gWJeBSIi3vWXxNhtA');
+ if(id!==seq)return;
+ const doc=new jspdf.jsPDF({orientation:'landscape'});let y=0;
+ function start(){doc.setFontSize(15).setTextColor('#17334c').text(file,12,14);doc.setFontSize(9).text('Estimación de gestión en USD   |   '+stamp+' EC   |   Página '+doc.getNumberOfPages(),12,21);y=30}
+ function space(h){if(y+h>199){doc.addPage();start()}}
+ function line(t){for(const l of doc.splitTextToSize(t,268)){space(6);doc.text(l,12,y);y+=6}}
+ function grid(title,h,rs){
+ const w=271/h.length;
+ function cells(r){r.forEach((v,i)=>doc.text(String(v??'—'),12+w*i,y,{maxWidth:w-1}));y+=6}
+ function header(){space(21);doc.setFont('helvetica','bold');line(title);cells(h);doc.setFont('helvetica','normal')}
+ header();for(const r of rs){if(y>190){doc.addPage();start();header()}cells(r)}y+=5}
+ start();grid('Resultados estimados',heads,[...data.meses,tot].map(m=>moneyRow(row(m))));
+ grid('Gastos y saldos',['Concepto','Importe'],[...categories(),...balances()].map(([n,v])=>[n,usd(v)]));
+ line(checks());line($('method').textContent);
+ for(const action of ['Promocionar','Reponer','Verificar']){
+ space(14);line(action+' · Primeros 10 por margen generado');
+ for(const p of items.filter(p=>p.action===action).slice(0,10))line((p.codigo||'')+'  '+(p.nombre||'Sin vínculo')+'   |   Stock '+p.stock+'   |   Ventas '+usd(p.venta)+'   |   Margen '+usd(p.ganancia))}
+ grid('Diario',heads,data.diario.map(m=>moneyRow(row(m))));
+ grid('Cortes',cutHead,cutRows().map(r=>r.map((x,i)=>i>0&&i<5?usd(x):x)));doc.save(file+'.pdf')
+ }
+ }catch(e){$('msg').textContent='No se pudo exportar. Revisa la conexión e intenta de nuevo.'}
+ finally{if(id===seq)exportsReady(true)}
+}
+$('tabs').onclick=e=>{if(e.target.dataset.tab!=null){tab=+e.target.dataset.tab;report()}};
+$('pdf').onclick=()=>download('pdf');$('xls').onclick=()=>download('xls');
+$('period').onchange=presets;
+$('from').oninput=$('to').oninput=()=>{$('period').selectedIndex=4;seq++;busy=false;exportsReady(false);$('content').hidden=true;$('msg').textContent='Pulsa Actualizar para consultar el período.'};
+$('filter').onsubmit=e=>{e.preventDefault();refresh()};
+if(parent===window||!parent.contabilidadAuth?.hasAnyRole(['admin','contador']))$('msg').textContent='Ingresa desde Contabilidad con una cuenta autorizada.';
+else{presets();setInterval(()=>{if(!document.hidden&&!busy&&!$('content').hidden&&!$('search')?.matches(':focus')){if($('period').selectedIndex===4)refresh();else presets()}},300000)}
+</script></html>
